@@ -1,0 +1,64 @@
+[data] loaded 59 pairs  (Site1=30, Site2=29)
+rep0 train lam=0.0   LOSO meanR2=-0.569
+rep0 train lam=0.01  LOSO meanR2=-0.573
+rep0 train lam=0.05  LOSO meanR2=-0.587
+rep0 train lam=0.1   LOSO meanR2=-0.588
+rep0 train lam=0.3   LOSO meanR2=-0.508
+rep0 val   lam=0.0   LOSO meanR2=-0.603
+rep0 val   lam=0.01  LOSO meanR2=-0.718
+rep0 val   lam=0.05  LOSO meanR2=-0.501
+rep0 val   lam=0.1   LOSO meanR2=-0.427
+rep0 val   lam=0.3   LOSO meanR2=-0.671
+rep1 train lam=0.0   LOSO meanR2=-0.657
+rep1 train lam=0.01  LOSO meanR2=-0.659
+rep1 train lam=0.05  LOSO meanR2=-0.662
+rep1 train lam=0.1   LOSO meanR2=-0.642
+rep1 train lam=0.3   LOSO meanR2=-0.510
+rep1 val   lam=0.0   LOSO meanR2=-0.449
+rep1 val   lam=0.01  LOSO meanR2=-0.384
+rep1 val   lam=0.05  LOSO meanR2=-0.561
+rep1 val   lam=0.1   LOSO meanR2=-0.345
+rep1 val   lam=0.3   LOSO meanR2=-0.501
+rep2 train lam=0.0   LOSO meanR2=-0.660
+rep2 train lam=0.01  LOSO meanR2=-0.653
+rep2 train lam=0.05  LOSO meanR2=-0.634
+rep2 train lam=0.1   LOSO meanR2=-0.606
+rep2 train lam=0.3   LOSO meanR2=-0.516
+rep2 val   lam=0.0   LOSO meanR2=-0.624
+rep2 val   lam=0.01  LOSO meanR2=-0.746
+rep2 val   lam=0.05  LOSO meanR2=-0.301
+rep2 val   lam=0.1   LOSO meanR2=-0.559
+rep2 val   lam=0.3   LOSO meanR2=-0.595
+rep3 train lam=0.0   LOSO meanR2=-0.575
+rep3 train lam=0.01  LOSO meanR2=-0.574
+rep3 train lam=0.05  LOSO meanR2=-0.529
+rep3 train lam=0.1   LOSO meanR2=-0.509
+rep3 train lam=0.3   LOSO meanR2=-0.440
+rep3 val   lam=0.0   LOSO meanR2=-0.445
+rep3 val   lam=0.01  LOSO meanR2=-0.568
+rep3 val   lam=0.05  LOSO meanR2=-0.445
+rep3 val   lam=0.1   LOSO meanR2=-0.545
+rep3 val   lam=0.3   LOSO meanR2=-0.579
+rep4 train lam=0.0   LOSO meanR2=-0.756
+rep4 train lam=0.01  LOSO meanR2=-0.749
+rep4 train lam=0.05  LOSO meanR2=-0.728
+rep4 train lam=0.1   LOSO meanR2=-0.683
+rep4 train lam=0.3   LOSO meanR2=-0.661
+rep4 val   lam=0.0   LOSO meanR2=-0.448
+rep4 val   lam=0.01  LOSO meanR2=-0.534
+rep4 val   lam=0.05  LOSO meanR2=-0.531
+rep4 val   lam=0.1   LOSO meanR2=-0.648
+rep4 val   lam=0.3   LOSO meanR2=-0.711
+
+Summary (mean +/- sd over reps):
+  train lam=0.0   -0.643 +/- 0.068
+  train lam=0.01  -0.642 +/- 0.065
+  train lam=0.05  -0.628 +/- 0.067
+  train lam=0.1   -0.606 +/- 0.058
+  train lam=0.3   -0.527 +/- 0.073
+  val   lam=0.0   -0.514 +/- 0.082
+  val   lam=0.01  -0.590 +/- 0.132
+  val   lam=0.05  -0.468 +/- 0.092
+  val   lam=0.1   -0.505 +/- 0.106
+  val   lam=0.3   -0.611 +/- 0.074
+[saved results_v3/loso_reps.json]

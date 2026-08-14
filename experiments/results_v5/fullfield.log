@@ -1,0 +1,40 @@
+[data] loaded 59 pairs  (Site1=30, Site2=29)
+== training ensemble on all 59 samples ==
+  member 1/10
+  member 2/10
+  member 3/10
+  member 4/10
+  member 5/10
+  member 6/10
+  member 7/10
+  member 8/10
+  member 9/10
+  member 10/10
+/Users/zhao/Library/Python/3.9/lib/python/site-packages/sklearn/utils/validation.py:2739: UserWarning: X does not have valid feature names, but StandardScaler was fitted with feature names
+  warnings.warn(
+== middelkerke: predicting 30154 soundings ==
+    member 1 done
+    member 2 done
+    member 3 done
+    member 4 done
+    member 5 done
+    member 6 done
+    member 7 done
+    member 8 done
+    member 9 done
+    member 10 done
+/Users/zhao/Library/Python/3.9/lib/python/site-packages/sklearn/utils/validation.py:2739: UserWarning: X does not have valid feature names, but StandardScaler was fitted with feature names
+  warnings.warn(
+[saved] experiments/results_v5/fullfield_middelkerke.npz  (30154 pts)
+== proefhoeve: predicting 27374 soundings ==
+    member 1 done
+    member 2 done
+    member 3 done
+    member 4 done
+    member 5 done
+    member 6 done
+    member 7 done
+    member 8 done
+    member 9 done
+    member 10 done
+[saved] experiments/results_v5/fullfield_proefhoeve.npz  (27374 pts)

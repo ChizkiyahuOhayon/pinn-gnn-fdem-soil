@@ -1,0 +1,11 @@
+[data] loaded 59 pairs  (Site1=30, Site2=29)
+[base     ] meanR2=+0.6047  (222.5s)
+[k3       ] meanR2=+0.5970  (223.8s)
+[k8       ] meanR2=+0.5797  (230.7s)
+[M20      ] meanR2=+0.6044  (459.2s)
+[unc      ] meanR2=+0.5972  (225.0s)
+[wd3e-3   ] meanR2=+0.5974  (232.4s)
+[drop0.3  ] meanR2=+0.5916  (246.5s)
+
+BEST: base  meanR2=+0.6047
+[saved] experiments/results_v5/search.json
