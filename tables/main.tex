@@ -1,0 +1,22 @@
+\begin{tabular}{lrrrrrrrrrrrr}
+\toprule
+ & \multicolumn{6}{c}{Middelkerke (saline)} & \multicolumn{6}{c}{Proefhoeve (freshwater)} \\
+\cmidrule(lr){2-7}\cmidrule(lr){8-13}
+Method & $\theta$ & CEC & Clay & $\rho_b$ & EC$_w$ & Mean & $\theta$ & CEC & Clay & $\rho_b$ & EC$_w$ & Mean \\
+\midrule
+\textcolor{gray}{LS2, published$^\dagger$} & \textcolor{gray}{0.19} & \textcolor{gray}{0.17} & \textcolor{gray}{$-$0.01} & \textcolor{gray}{0.08} & \textcolor{gray}{0.41} & \textcolor{gray}{0.17} & \textcolor{gray}{0.31} & \textcolor{gray}{0.54} & \textcolor{gray}{0.52} & \textcolor{gray}{0.42} & \textcolor{gray}{0.64} & \textcolor{gray}{0.49} \\
+\midrule
+LS2~\citep{mendoza2025} & $-$0.26 & $-$0.40 & $-$0.48 & $-$0.10 & 0.13 & $-$0.22 & \underline{0.21} & 0.32 & 0.29 & 0.10 & 0.46 & 0.28 \\
+Ridge & 0.40 & $-$3.90 & $-$0.18 & $-$0.51 & $-$0.14 & $-$0.86 & 0.15 & 0.63 & 0.57 & 0.10 & 0.33 & 0.36 \\
+PLSR & 0.46 & $-$6.14 & $-$0.42 & $-$0.46 & $-$0.08 & $-$1.33 & 0.17 & 0.59 & 0.55 & 0.12 & 0.33 & 0.35 \\
+SVR & 0.31 & $-$0.11 & $-$0.17 & $-$0.01 & $-$1.35 & $-$0.27 & 0.19 & 0.40 & 0.24 & 0.21 & $-$0.88 & 0.03 \\
+Gaussian process & $-$0.05 & $-$0.43 & $-$0.39 & $-$0.27 & 0.12 & $-$0.20 & 0.07 & \textbf{0.77} & 0.69 & 0.22 & \underline{0.53} & \underline{0.45} \\
+MLP & 0.27 & $-$2.10 & $-$1.32 & $-$0.24 & $-$0.29 & $-$0.74 & 0.11 & \underline{0.75} & \textbf{0.73} & 0.25 & 0.11 & 0.39 \\
+Random forest & 0.42 & $-$0.05 & $-$0.16 & $-$0.05 & 0.13 & 0.06 & 0.04 & 0.51 & 0.49 & \underline{0.35} & 0.48 & 0.37 \\
+CatBoost~\citep{prokhorenkova2018} & 0.34 & $-$0.43 & $-$0.36 & \textbf{0.01} & 0.11 & $-$0.07 & $-$0.14 & 0.51 & 0.54 & 0.32 & 0.47 & 0.34 \\
+RF regression kriging & 0.40 & $-$0.37 & $-$0.49 & $-$0.22 & 0.03 & $-$0.13 & 0.10 & 0.48 & 0.55 & \textbf{0.36} & 0.49 & 0.40 \\
+TabPFN~\citep{hollmann2025} & \underline{0.51} & $-$0.06 & \underline{$-$0.09} & $-$0.08 & \underline{0.22} & \underline{0.10} & 0.16 & 0.68 & 0.67 & 0.09 & \textbf{0.54} & 0.43 \\
+TabPFN-KpR~\citep{schmidinger2026kpr} & 0.32 & \underline{$-$0.04} & $-$0.15 & $-$0.28 & 0.02 & $-$0.03 & $-$0.01 & 0.57 & 0.28 & 0.00 & 0.38 & 0.24 \\
+\rowcolor{rowours}\textbf{PINN-GNN (ours)} & \textbf{0.51} & \textbf{0.12} & \textbf{$-$0.09} & \underline{0.00} & \textbf{0.28} & \textbf{0.17} & \textbf{0.29} & 0.68 & \underline{0.72} & 0.21 & 0.52 & \textbf{0.48} \\
+\bottomrule
+\end{tabular}

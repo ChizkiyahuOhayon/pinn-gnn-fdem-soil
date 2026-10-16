@@ -1,27 +1,15 @@
 """
-pinngnn — Physics-Informed Graph Neural Network for FDEM soil property mapping.
+pinngnn — physics-informed graph neural network for multi-property soil mapping
+from multi-coil FDEM (DUALEM) surveys.
 
-Refactored, local-Mac-friendly reimplementation of the PINN-GNN pipeline
-described in paper/main.tex. Key improvements over the original Colab code:
-
-  * A *truly differentiable* physics core (pinngnn.physics): a torch
-    implementation of the Wait-1982 Maxwell 1-D forward operator and the
-    Fu-et-al.-2021 pedophysical mixing model. Gradients flow from the physics
-    residual into the predicted soil properties — no detached "0.05*x+0.1" proxy.
-
-  * A genuinely useful, leakage-free GNN: during LOO-CV the held-out node is
-    excluded from training, then connected to its k nearest *training*
-    neighbours at inference so it actually receives spatial context (its label
-    is never used). See pinngnn.train.
-
-  * Clean separation of config / data / physics / models / train / baselines.
+    config     one Config object drives every experiment
+    data       cores matched to their nearest sounding, 24 input features, EC_w
+    forward    differentiable layered-earth FDEM forward model (port of Pair1D)
+    physics    Fu et al. (2021) mixing and the physics-consistency loss
+    models     local MLP, GCN and the inductive graph operator
+    train      cross-validation trainer, deep ensemble, map inference
+    benchmark  evaluation protocols and the eleven baselines of the paper
+    geostat    variogram fitting and kriging used by two baselines
 """
 
-__all__ = [
-    "config",
-    "data",
-    "physics",
-    "models",
-    "train",
-    "baselines",
-]
+__all__ = ["config", "data", "forward", "physics", "models", "train", "benchmark", "geostat"]

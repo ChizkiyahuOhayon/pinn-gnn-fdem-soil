@@ -1,0 +1,18 @@
+\begin{tabular}{lrrrrrrr}
+\toprule
+Method & $\theta$ & CEC & Clay & $\rho_b$ & EC$_w$ & Mean & Block \\
+\midrule
+LS2~\citep{mendoza2025} & 0.14 & 0.73 & 0.36 & \textbf{0.57} & \textbf{0.77} & 0.52 & $-$2.66 \\
+Ridge & 0.34 & 0.74 & 0.47 & 0.40 & 0.63 & 0.51 & 0.24 \\
+PLSR & 0.34 & 0.66 & 0.40 & 0.40 & 0.60 & 0.48 & 0.21 \\
+SVR & \underline{0.41} & 0.68 & 0.30 & 0.53 & $-$0.02 & 0.38 & 0.25 \\
+Gaussian process & 0.38 & \textbf{0.87} & 0.52 & \underline{0.54} & 0.72 & \underline{0.61} & 0.35 \\
+MLP & 0.30 & \underline{0.84} & 0.26 & $-$0.97 & 0.51 & 0.19 & $-$0.52 \\
+Random forest & 0.20 & 0.60 & 0.27 & 0.51 & 0.65 & 0.45 & \textbf{0.49} \\
+CatBoost~\citep{prokhorenkova2018} & 0.10 & 0.68 & 0.34 & 0.49 & 0.69 & 0.46 & 0.44 \\
+RF regression kriging & 0.28 & 0.65 & 0.29 & 0.49 & 0.64 & 0.47 & \underline{0.46} \\
+TabPFN~\citep{hollmann2025} & 0.39 & 0.81 & \underline{0.55} & 0.48 & \underline{0.74} & 0.59 & 0.39 \\
+TabPFN-KpR~\citep{schmidinger2026kpr} & 0.16 & 0.78 & 0.38 & 0.47 & 0.72 & 0.50 & 0.30 \\
+\rowcolor{rowours}\textbf{PINN-GNN (ours)} & \textbf{0.48} & 0.83 & \textbf{0.59} & 0.53 & 0.73 & \textbf{0.63} & 0.43 \\
+\bottomrule
+\end{tabular}

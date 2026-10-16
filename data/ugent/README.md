@@ -1,24 +1,23 @@
-# UGent Belgian FDEM data — attribution
+# UGent Belgian FDEM data
 
-These files are the open frequency-domain electromagnetic induction (FDEM) and
-soil-analysis data of two Belgian fields (Middelkerke, Proefhoeve), collected
-and released by:
+Open data of two Belgian fields, Middelkerke and Proefhoeve, released by
 
-> Mendoza Veirana, G., et al. (2025). *Soil quantitative characterization using
-> frequency domain electromagnetic induction method in heterogeneous fields.*
-> Hydrology and Earth System Sciences, 29, 2837–2850.
-> https://doi.org/10.5194/hess-29-2837-2025
-> Code & data: https://github.com/orbit-ugent/FDEM_quantitative_soil
-> (Zenodo DOI 10.5281/zenodo.13385390)
+> G. Mendoza Veirana, *Data set. Quantitative soil characterization using frequency domain electromagnetic
+> induction method in heterogeneous fields*, Zenodo, 2024, doi:[10.5281/zenodo.13465721](https://doi.org/10.5281/zenodo.13465721), licence CC BY 4.0,
 
-They are redistributed here unmodified for reproducibility, under their original
-open licence. If you use them, please cite Mendoza Veirana et al. (2025).
+and described in Mendoza Veirana et al. (2025), *Hydrology and Earth System Sciences* 29, 2837–2850,
+doi:[10.5194/hess-29-2837-2025](https://doi.org/10.5194/hess-29-2837-2025). The files are redistributed
+unchanged (line endings normalised); `python scripts/download_data.py` fetches them again from Zenodo.
+Please cite the dataset and the paper when you use them.
 
-## Files
-| file | content |
-|------|---------|
-| `middelkerke_421S_raw.csv` | DUALEM-421S survey, 30,154 soundings (x,y + 6 QP + 6 IP) |
-| `proefhoeve_21HS_raw.csv`  | DUALEM-21HS survey, 27,374 soundings |
-| `*_soil_analysis.csv`      | laboratory targets at the calibration cores |
-| `*_samp_locations.csv`     | cLHS core coordinates |
-| `electrode_locations_*.csv`| ERT electrode coordinates (unused here) |
+| File | Content |
+|---|---|
+| `middelkerke_421S_raw.csv` | DUALEM-421S survey, 30,154 soundings: x, y and 6 QP (LIN EC_a, mS/m) + 6 IP (ppt) channels |
+| `proefhoeve_21HS_raw.csv` | DUALEM-21HS survey, 27,374 soundings, same layout |
+| `*_samp_locations.csv` | the 15 conditioned-Latin-hypercube sampling locations per field |
+| `*_soil_analysis.csv` | laboratory analyses at 10 and 50 cm, HydraProbe permittivities and temperature |
+| `2308220*.csv`, `electrode_locations_*.csv` | ERT transects (not used by PINN-GNN) |
+
+`../cores_matched.csv` is the table all experiments start from: the 60 cores, the 12 channels of the nearest
+sounding and the five targets, with EC_w computed from the HydraProbe permittivities (Logsdon et al., 2010;
+Hilhorst, 2000). `python scripts/export_data.py` rebuilds it.

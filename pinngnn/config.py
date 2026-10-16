@@ -2,8 +2,8 @@
 config.py — central configuration: paths, device, hyper-parameters.
 
 A single CFG object is imported everywhere so the whole pipeline is driven from
-one place. Presets ("full" for paper-faithful runs, "quick" for smoke tests)
-let you trade fidelity for speed on a laptop.
+one place; experiments derive variants with dataclasses.replace. The defaults
+are the configuration of the paper. Config.quick() is a smoke-test preset.
 """
 
 from __future__ import annotations
@@ -38,16 +38,16 @@ def pick_device(prefer: str = "cpu") -> torch.device:
 # ──────────────────────────────────────────────────────────────────────────
 # Target soil properties
 # ──────────────────────────────────────────────────────────────────────────
-TARGET_COLS = ["vwc", "CEC", "clay", "bd", "iperm"]
+TARGET_COLS = ["vwc", "CEC", "clay", "bd", "ecw"]
 TARGET_UNITS = {
     "vwc": "m3/m3",
     "CEC": "cmol/kg",
     "clay": "%",
     "bd": "g/cm3",
-    "iperm": "(imag. permittivity)",
+    "ecw": "S/m",
 }
 # Index of each target inside a 5-vector — used by the physics module.
-T_VWC, T_CEC, T_CLAY, T_BD, T_IPERM = 0, 1, 2, 3, 4
+T_VWC, T_CEC, T_CLAY, T_BD, T_ECW = 0, 1, 2, 3, 4
 
 
 @dataclass
@@ -74,24 +74,26 @@ class Config:
     # ---- optimisation ----
     lr: float = 1e-3
     weight_decay: float = 1e-3
-    epochs: int = 700      # tiny nets converge early under cosine annealing;
-    patience: int = 100    # 700 matches 1500-epoch accuracy at ~half the cost
+    epochs: int = 500
+    patience: int = 150
     grad_clip: float = 1.0
     eta_min_ratio: float = 0.01  # cosine annealing floor = lr * this
 
     # ---- loss ----
     target_weights: tuple = (1.5, 1.0, 1.2, 1.0, 1.5)
-    mt_weighting: str = "fixed"    # "fixed" | "uncertainty" (Kendall & Gal 2018)
-    lambda_phys: float = 0.01
-    physics_mode: str = "maxwell"  # "maxwell" | "lin" | "off"
+    lambda_phys: float = 0.2
+    physics_mode: str = "layered"  # "layered" | "homogeneous" | "off"
+    learn_calibration: bool = True # learn basement EC and per-coil gains
+    n_colloc: int = 128            # unlabelled soundings per field per ensemble member
+
+    # ---- target normalisation ----
+    # "stratum": standardise within field x depth (default), "site", or "pooled".
+    target_norm: str = "stratum"
 
     # ---- checkpoint selection ----
-    # "train": keep the best-training-loss weights (original protocol).
-    # "val":   hold out val_frac of the training fold per ensemble member and
-    #          keep the best-validation-loss weights. At N~58 the training
-    #          loss minimum is the most overfit point; validation selection
-    #          is worth ~+0.13 mean R2 LOO (results/protocol_confirm.json).
-    select: str = "train"
+    # Each ensemble member holds out val_frac of its training cores and keeps
+    # the weights with the lowest validation data loss: with a few dozen cores
+    # the training-loss minimum is the most over-fitted point.
     val_frac: float = 0.12
 
     # ---- ensemble / CV ----
@@ -105,5 +107,4 @@ class Config:
         return replace(self, epochs=300, patience=60, n_ensemble=3)
 
 
-CFG = Config(data_dir=os.environ.get("PINNGNN_DATA", "data/ugent"),
-             select=os.environ.get("PINNGNN_SELECT", "train"))
+CFG = Config(data_dir=os.environ.get("PINNGNN_DATA", "data/ugent"))

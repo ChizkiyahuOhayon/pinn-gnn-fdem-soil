@@ -1,10 +1,10 @@
-# Python 3.9+ (developed on 3.9). CPU is sufficient and recommended
-# (the differentiable physics uses complex tensors unsupported on Apple MPS,
-# and the models are tiny — CPU is faster than GPU here).
+# Python 3.9-3.12, CPU only (the layered-earth forward uses complex tensors; the models are small).
 torch>=2.0
 numpy>=1.23
-pandas>=1.5
 scipy>=1.9
+pandas>=1.5
 scikit-learn>=1.2
 matplotlib>=3.6
-openpyxl>=3.1
+catboost>=1.2        # baseline
+tabpfn==2.0.9        # baselines TabPFN and TabPFN-KpR (downloads its weights on first use)
+pytest>=7

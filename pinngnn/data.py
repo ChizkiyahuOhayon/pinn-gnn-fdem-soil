@@ -2,13 +2,13 @@
 data.py — load both DUALEM survey sites, spatially match EM to soil samples,
 engineer physics-informed features, and expose everything the trainer needs.
 
-Two sites (see CLAUDE.md / paper Sec. 3.2):
+Two sites (paper Section 3):
 
   Site 1  Middelkerke  DUALEM-421S  coils HCP1/PRP1/HCP2/PRP2/HCP4/PRP4
   Site 2  Proefhoeve   DUALEM-21HS  coils HCPH/PRPH/HCP1/PRP1/HCP2/PRP2
 
 Each site: 15 cLHS locations x 2 depths (10 cm topsoil, 50 cm subsoil).
-After KD-tree spatial matching and dropping incomplete rows -> N = 59 pairs.
+After KD-tree spatial matching -> N = 60 pairs (30 per field).
 
 The raw 12 EM channels are renamed to a common C1..C6 (QP) / C1..C6 (IP) frame.
 Crucially the *generic* index is ordered so that:
@@ -28,7 +28,6 @@ from scipy.spatial import cKDTree
 from sklearn.preprocessing import StandardScaler
 
 from .config import TARGET_COLS
-from . import physics
 
 # ── raw column names per instrument (site-specific order) ──────────────────
 COIL_QP_421S = ["HCP1QP", "PRP1QP", "HCP2QP", "PRP2QP", "HCP4QP", "PRP4QP"]
@@ -62,12 +61,11 @@ class Dataset:
     phys_cols: List[str]            # 8 physics feature columns subset
     aux_cols: List[str]             # 4 context columns subset
     scaler_tgt: StandardScaler      # to invert target standardisation
-    # physics tensors (raw, pre-standardisation), in S/m and m:
-    eca_obs: np.ndarray             # (N, 3) observed ECa from the 3 HCP coils
-    coil_s: np.ndarray              # (N, 3) HCP coil separations
-    coil_ori: List[str]             # ['HCP','HCP','HCP']
+    # physics tensor (raw, pre-standardisation):
+    eca_obs: np.ndarray             # (N, 6) measured LIN ECa (mS/m), coils in instrument order
     xy: np.ndarray                  # (N, 2) Lambert-72 coordinates
     scaler_em: StandardScaler = None  # EM-channel scaler (to align unlabeled nodes)
+    scaler_phys: StandardScaler = None  # engineered-feature scaler (same purpose)
 
     def copy_subset(self, mask: np.ndarray) -> "Dataset":
         """
@@ -84,9 +82,8 @@ class Dataset:
         return Dataset(
             df=sub, feat_cols=self.feat_cols, em_cols=self.em_cols,
             phys_cols=self.phys_cols, aux_cols=self.aux_cols, scaler_tgt=sc,
-            scaler_em=self.scaler_em,
-            eca_obs=self.eca_obs[idx], coil_s=self.coil_s[idx],
-            coil_ori=self.coil_ori, xy=self.xy[idx],
+            scaler_em=self.scaler_em, scaler_phys=self.scaler_phys,
+            eca_obs=self.eca_obs[idx], xy=self.xy[idx],
         )
 
 
@@ -106,15 +103,15 @@ def _load_site(em_csv, soil_csv, loc_csv, qp_cols, ip_cols, site, radius):
             continue
         em_row = em.iloc[em_idx]
         lx, ly = locs.iloc[i]["x"], locs.iloc[i]["y"]
-        # all soil rows (both depths) within 1 m of this location
+        # all soil rows (both depths) within 1.5 m of this location
         d_soil = np.hypot(soil["x"] - lx, soil["y"] - ly)
-        soil_rows = soil[d_soil < 1.0]
+        soil_rows = soil[d_soil < 1.5]
         if len(soil_rows) == 0:
             soil_rows = soil.iloc[[d_soil.values.argmin()]]
         for _, s in soil_rows.iterrows():
             rec = {c: em_row[c] for c in qp_cols + ip_cols}
             rec["x"], rec["y"], rec["em_dist"] = em_row["x"], em_row["y"], dist
-            for t in TARGET_COLS + ["rperm"]:
+            for t in TARGET_COLS + ["rperm", "iperm"]:
                 if t in s.index:
                     rec[t] = s[t]
             rec["depth"] = s.get("depth", np.nan)
@@ -124,6 +121,45 @@ def _load_site(em_csv, soil_csv, loc_csv, qp_cols, ip_cols, site, radius):
     df = pd.DataFrame(records)
     df = df.rename(columns=dict(zip(qp_cols + ip_cols, GENERIC_QP + GENERIC_IP)))
     return df
+
+
+EPS0 = 8.8541878128e-12  # vacuum permittivity (F/m)
+HYDRAPROBE_HZ = 50e6
+
+
+def pore_water_ec(rperm, iperm, water_perm: float = 80.0, offset_perm: float = 4.0):
+    """Pore-water EC (S/m) from HydraProbe permittivities, as in Mendoza et al. (2025).
+
+    Bulk EC follows Logsdon et al. (2010, eq. 8) at the 50 MHz probe frequency and
+    is converted to pore-water EC with the model of Hilhorst (2000).
+    """
+    bulk_ec = np.arctan(2.0 * iperm / rperm) * rperm * np.pi * HYDRAPROBE_HZ * EPS0
+    return bulk_ec * water_perm / (rperm - offset_perm)
+
+
+SURVEYS = {
+    "middelkerke": ("middelkerke_421S_raw.csv", COIL_QP_421S, COIL_IP_421S),
+    "proefhoeve": ("proefhoeve_21HS_raw.csv", COIL_QP_21HS, COIL_IP_21HS),
+}
+
+
+def survey_features(ds: "Dataset", site: str, depth_cm: float = 10.0, data_dir: str = "data/ugent"):
+    """Standardised 24-d features, xy and measured ECa (mS/m, six coils) of every sounding of a site.
+
+    Soundings carry no temperature record, so the temperature correction is the
+    identity (25 degC) and the normalised temperature is zero.
+    """
+    csv, qp, ip = SURVEYS[site]
+    em = pd.read_csv(f"{data_dir}/{csv}").rename(columns=dict(zip(qp + ip, GENERIC_QP + GENERIC_IP)))
+    em = em.dropna(subset=GENERIC_QP + GENERIC_IP).reset_index(drop=True)
+    phys = pd.DataFrame({"ratio_QP": em["C5_QP"] / (em["C1_QP"].abs() + 1e-6),
+                         "ratio_IP": em["C5_IP"] / (em["C1_IP"].abs() + 1e-6),
+                         **{c + "_tc": em[c] for c in GENERIC_QP}})
+    aux = np.column_stack([np.full(len(em), float(depth_cm > 15)), np.full(len(em), depth_cm / 50.0),
+                           np.full(len(em), float(site == "middelkerke")), np.zeros(len(em))])
+    X = np.hstack([ds.scaler_em.transform(em[ds.em_cols].values),
+                   ds.scaler_phys.transform(phys[ds.phys_cols].values), aux]).astype(np.float32)
+    return X, em[["x", "y"]].values.astype(np.float64), em[GENERIC_QP].values.astype(np.float32)
 
 
 def load_dataset(data_dir: str = ".") -> Dataset:
@@ -141,6 +177,7 @@ def load_dataset(data_dir: str = ".") -> Dataset:
         COIL_QP_21HS, COIL_IP_21HS, "proefhoeve", radius=3.0,
     )
     df = pd.concat([df1, df2], ignore_index=True)
+    df["ecw"] = pore_water_ec(df["rperm"].values, df["iperm"].values)
     df = df.dropna(subset=GENERIC_QP + GENERIC_IP + TARGET_COLS).reset_index(drop=True)
 
     # ---- context features ----
@@ -159,18 +196,10 @@ def load_dataset(data_dir: str = ".") -> Dataset:
     for c in GENERIC_QP:
         df[c + "_tc"] = df[c] * tc_factor
 
-    # ---- observed apparent conductivity for the physics loss (RAW, S/m) ----
-    # ECa from each HCP coil via McNeill LIN on the *measured* QP (ppm).
-    eca_obs = np.zeros((len(df), len(HCP_IDX)), dtype=np.float32)
-    coil_s = np.zeros_like(eca_obs)
-    for r in range(len(df)):
-        geom = COIL_GEOM[df.loc[r, "site"]]
-        for k, ci in enumerate(HCP_IDX):
-            s = geom[ci][0]
-            qp = df.loc[r, f"C{ci+1}_QP"]
-            coil_s[r, k] = s
-            eca_obs[r, k] = physics.lin_eca_np(qp, s)
-    coil_ori = ["HCP"] * len(HCP_IDX)
+    # ---- observed apparent conductivity for the physics loss ----
+    # A DUALEM records each quadrature channel as McNeill LIN ECa in mS/m, so
+    # the raw QP columns of the matched sounding are the measurement itself.
+    eca_obs = df[GENERIC_QP].values.astype(np.float32)                 # (N, 6) mS/m
 
     # ---- column groups ----
     em_cols = GENERIC_QP + GENERIC_IP                      # 12
@@ -181,7 +210,8 @@ def load_dataset(data_dir: str = ".") -> Dataset:
     # ---- standardise features and targets ----
     scaler_em = StandardScaler().fit(df[em_cols])
     df[em_cols] = scaler_em.transform(df[em_cols])
-    df[phys_cols] = StandardScaler().fit_transform(df[phys_cols])
+    scaler_phys = StandardScaler().fit(df[phys_cols])
+    df[phys_cols] = scaler_phys.transform(df[phys_cols])
     scaler_tgt = StandardScaler()
     df[TARGET_COLS] = scaler_tgt.fit_transform(df[TARGET_COLS])
 
@@ -192,6 +222,7 @@ def load_dataset(data_dir: str = ".") -> Dataset:
     return Dataset(
         df=df, feat_cols=feat_cols, em_cols=em_cols, phys_cols=phys_cols,
         aux_cols=aux_cols, scaler_tgt=scaler_tgt, scaler_em=scaler_em,
-        eca_obs=eca_obs, coil_s=coil_s, coil_ori=coil_ori,
+        scaler_phys=scaler_phys,
+        eca_obs=eca_obs,
         xy=df[["x", "y"]].values.astype(np.float64),
     )

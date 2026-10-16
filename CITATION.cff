@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this code or the processed data, please cite the paper and the dataset."
+title: "PINN-GNN: multi-property soil mapping from electromagnetic induction surveys with physics-informed graph neural networks"
+authors:
+  - family-names: Liu
+    given-names: Zhao
+  - family-names: Kenny
+    given-names: William
+  - family-names: Gillespie
+    given-names: Gary
+  - family-names: Delaney
+    given-names: Declan T.
+license: MIT
+repository-code: "https://github.com/ChizkiyahuOhayon/pinn-gnn-fdem-soil"
+references:
+  - type: dataset
+    title: "Data set. Quantitative soil characterization using frequency domain electromagnetic induction method in heterogeneous fields"
+    authors:
+      - family-names: Mendoza Veirana
+        given-names: Gaston Matias
+    doi: 10.5281/zenodo.13465721
+    year: 2024

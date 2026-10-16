@@ -1,21 +1,19 @@
 """
-train.py — leave-one-out cross-validation trainer for PINN and PINN-GNN.
+train.py — cross-validation trainer for PINN and PINN-GNN.
 
-Leakage-free *and* useful GNN (the main correctness fix over the original code):
+One call to run_cv trains a deep ensemble per fold and predicts the held-out
+cores. Three things happen inside every fold, all using training data only:
 
-  * Training: the graph spans the N-1 training nodes only; the held-out node is
-    absent, so it can never influence the learned weights.
-  * Inference: the held-out node is appended to the graph and connected to its
-    k nearest *training* neighbours (pinngnn.models.append_test_node). It thus
-    receives genuine spatial context from neighbour *features*; its label is
-    never used, so there is no leakage.
-
-The original implementation gave the test node a self-loop-only adjacency,
-which made the spatial pathway collapse to a feature-less transform — the GNN
-contributed nothing at test time. This version makes it contribute.
-
-The physics-consistency loss is the differentiable Maxwell+Fu operator from
-pinngnn.physics (no detached proxy).
+  * Targets are standardised within each field x depth stratum (cfg.target_norm),
+    so the data loss weighs the within-field variation a field map must resolve.
+  * The data loss is computed on the labelled training cores; the physics loss
+    (pinngnn.physics) on unlabelled survey soundings, where the network predicts
+    the topsoil and subsoil state and the layered-earth forward must reproduce
+    the six measured coil responses.
+  * The spatial graph spans the training cores. Held-out cores and soundings are
+    attached to their nearest training cores (pinngnn.models.attach_nodes); they
+    read neighbour features but never a label, and never change a training
+    node's embedding.
 """
 
 from __future__ import annotations
@@ -31,234 +29,264 @@ from sklearn.metrics import mean_squared_error, r2_score
 from sklearn.model_selection import LeaveOneOut
 
 from .config import Config, TARGET_COLS
-from .data import Dataset, COIL_GEOM, HCP_IDX
-from .models import PINN, PINNGNN, build_knn_adj, append_test_node, append_test_nodes
+from .data import Dataset, survey_features
+from .models import PINN, PINNGNN, attach_nodes, build_knn_adj
 from .physics import PhysicsLoss
+
+SITES = ("middelkerke", "proefhoeve")
+DEPTHS = (10.0, 50.0)
 
 
 @dataclass
-class _Tensors:
-    """Device-resident tensors shared across folds."""
-    X: torch.Tensor          # (N, 24) features
-    y: torch.Tensor          # (N, 5) standardised targets
-    eca_obs: torch.Tensor    # (N, 3)
-    coil_s: torch.Tensor     # (N, 3)
-    site1: torch.Tensor      # (N,) bool, True=site1
-    mean: torch.Tensor       # (5,) target mean
-    std: torch.Tensor        # (5,) target scale
+class _Colloc:
+    """Unlabelled soundings for the physics loss: features at both depths + measured ECa."""
+    X: torch.Tensor          # (2m, F): rows [0, m) topsoil, [m, 2m) subsoil
+    xy: np.ndarray           # (m, 2)
+    eca: torch.Tensor        # (m, 6) measured ECa, mS/m
+    site: torch.Tensor       # (m,) site index
+    strata: np.ndarray       # (2m,) stratum label of each row
 
 
-# The differentiable physics forward uses complex tensors + ops (logspace,
-# trapezoid) that are unsupported on Apple MPS in torch 2.8, so it always runs
-# on CPU. The network runs on `cfg.device()` (e.g. MPS); predictions are bridged
-# to CPU for the physics residual and the scalar loss is bridged back — autograd
-# carries gradients across devices transparently.
-PHYS_DEVICE = torch.device("cpu")
+def survey_bank(ds: Dataset, feat_cols, data_dir: str = "data/ugent"):
+    """All soundings of both fields, featurised once per dataset (cached on ds)."""
+    key = tuple(feat_cols)
+    cache = getattr(ds, "_survey_bank", {})
+    if key not in cache:
+        cols = [ds.feat_cols.index(c) for c in feat_cols]
+        bank = {}
+        for s in SITES:
+            X10, xy, eca = survey_features(ds, s, DEPTHS[0], data_dir)
+            X50, _, _ = survey_features(ds, s, DEPTHS[1], data_dir)
+            bank[s] = (X10[:, cols], X50[:, cols], xy, eca)
+        cache[key] = bank
+        ds._survey_bank = cache
+    return cache[key]
 
 
-def _prepare(ds: Dataset, cfg: Config, feat_cols=None) -> _Tensors:
-    dev = cfg.device()
-    feat_cols = feat_cols or ds.feat_cols
-    on_dev = lambda a: torch.tensor(np.asarray(a, np.float32), device=dev)
-    on_cpu = lambda a: torch.tensor(np.asarray(a, np.float32), device=PHYS_DEVICE)
-    return _Tensors(
-        X=on_dev(ds.df[feat_cols].values),
-        y=on_dev(ds.df[TARGET_COLS].values),
-        eca_obs=on_cpu(ds.eca_obs),                 # physics tensors stay on CPU
-        coil_s=on_cpu(ds.coil_s),
-        site1=torch.tensor((ds.df["site"] == "middelkerke").values, device=PHYS_DEVICE),
-        mean=on_cpu(ds.scaler_tgt.mean_),
-        std=on_cpu(ds.scaler_tgt.scale_),
-    )
+def _sample_colloc(bank, n_per_site: int, seed: int) -> _Colloc:
+    rng = np.random.default_rng(10_000 + seed)
+    top, sub, xy, eca, site = [], [], [], [], []
+    for k, s in enumerate(SITES):
+        X10, X50, sxy, seca = bank[s]
+        i = rng.choice(len(sxy), n_per_site, replace=False)
+        top.append(X10[i]); sub.append(X50[i]); xy.append(sxy[i]); eca.append(seca[i])
+        site.append(np.full(n_per_site, k))
+    sites = np.concatenate(site)
+    strata = np.concatenate([[f"{SITES[k]}{int(DEPTHS[0])}" for k in sites],
+                             [f"{SITES[k]}{int(DEPTHS[1])}" for k in sites]])
+    return _Colloc(X=torch.tensor(np.vstack(top + sub)), xy=np.vstack(xy),
+                   eca=torch.tensor(np.vstack(eca)), site=torch.tensor(sites), strata=strata)
 
 
-def _make_phys_loss(cfg: Config) -> PhysicsLoss:
-    geom = {s: [COIL_GEOM[s][i] for i in HCP_IDX] for s in COIL_GEOM}  # HCP coils only
-    return PhysicsLoss(geom, site1_key="middelkerke", mode=cfg.physics_mode).to(PHYS_DEVICE)
+def make_physics(cfg: Config):
+    """The physics loss of a configuration, or None when it is switched off."""
+    if cfg.lambda_phys <= 0 or cfg.physics_mode == "off":
+        return None
+    return PhysicsLoss(layered=cfg.physics_mode == "layered", calibrate=cfg.learn_calibration)
 
 
-def _train_one(model, X, y, std_cpu, mean_cpu, phys_slice, adj, cfg: Config,
-               phys: PhysicsLoss, seed: int):
+def strata_of(ds: Dataset) -> np.ndarray:
+    """Field x depth stratum of every core, e.g. 'middelkerke10'."""
+    return np.array([f"{s}{int(d)}" for s, d in zip(ds.df["site"].values, ds.df["depth"].fillna(10).values)])
+
+
+def _group_stats(y_tr: np.ndarray, g_tr: np.ndarray, g_rows: np.ndarray, mode: str):
+    """Target mean/std from the training rows, per group, looked up for `g_rows`.
+
+    mode is 'pooled' (one group), 'site' or 'stratum' (field x depth). A group's
+    std is floored at a quarter of the pooled training std so that a stratum with
+    near-constant labels does not inflate its standardised targets; a group with
+    fewer than two training cores falls back to the pooled statistics.
     """
-    Train a single model. `adj` is None for the no-GNN PINN.
-    `phys_slice` = (eca_obs, coil_s, site1) for the training rows, on CPU.
-    """
+    mu0, sd0 = y_tr.mean(0), y_tr.std(0) + 1e-9
+    mean, std = np.tile(mu0, (len(g_rows), 1)), np.tile(sd0, (len(g_rows), 1))
+    if mode == "pooled":
+        return mean, std
+    if mode == "site":
+        g_rows = np.array([g.rstrip("0123456789") for g in g_rows])
+        g_tr = np.array([g.rstrip("0123456789") for g in g_tr])
+    for g in np.unique(g_rows):
+        a = y_tr[g_tr == g]
+        if len(a) >= 2:
+            k = g_rows == g
+            mean[k], std[k] = a.mean(0), np.maximum(a.std(0), 0.25 * sd0)
+    return mean, std
+
+
+def _train_one(model, X, y, adj, col, col_adj, col_mean, col_std, phys, cfg: Config, seed: int):
+    """Train one ensemble member; keep the weights with the best inner-validation data loss."""
     torch.manual_seed(seed)
-    dev = X.device
-    w = torch.tensor(cfg.target_weights, device=dev)
+    w = torch.tensor(cfg.target_weights)
+    n = len(X)
+    rng = np.random.default_rng(1000 + seed)
+    val_idx = torch.as_tensor(rng.choice(n, size=max(6, int(round(cfg.val_frac * n))), replace=False))
+    fit = torch.ones(n, dtype=torch.bool)
+    fit[val_idx] = False
+
+    use_phys = phys is not None
     params = list(model.parameters())
+    if use_phys:
+        phys.reset_parameters()
+        X_all = torch.cat([X, col.X])
+    calib = [p for p in phys.parameters() if p.requires_grad] if use_phys else []
+    opt = optim.AdamW([{"params": params}] + ([{"params": calib, "weight_decay": 0.0}] if calib else []),
+                      lr=cfg.lr, weight_decay=cfg.weight_decay)
+    sch = optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs, eta_min=cfg.lr * cfg.eta_min_ratio)
 
-    # Optional inner-validation checkpoint selection (cfg.select == "val"):
-    # hold out val_frac of the *training* rows for this member, fit on the
-    # rest, keep the weights with the best validation data loss. The val rows
-    # never include the held-out CV test row, so there is no leakage.
-    use_val = getattr(cfg, "select", "train") == "val"
-    if use_val:
-        rng = np.random.default_rng(1000 + seed)
-        n = len(X)
-        n_val = max(6, int(round(getattr(cfg, "val_frac", 0.12) * n)))
-        val_idx = torch.as_tensor(rng.choice(n, size=n_val, replace=False),
-                                  device=dev)
-        fit_mask = torch.ones(n, dtype=torch.bool, device=dev)
-        fit_mask[val_idx] = False
-    else:
-        fit_mask = torch.ones(len(X), dtype=torch.bool, device=dev)
-
-    # Optional homoscedastic-uncertainty multi-task weighting (Kendall & Gal,
-    # CVPR 2018): learn per-target log-variance s_k; weight = exp(-s_k), with a
-    # +s_k regulariser. Replaces the hand-set fixed weights.
-    use_unc = cfg.mt_weighting == "uncertainty"
-    if use_unc:
-        log_var = torch.zeros(cfg.n_targets, device=dev, requires_grad=True)
-        params = params + [log_var]
-
-    opt = optim.AdamW(params, lr=cfg.lr, weight_decay=cfg.weight_decay)
-    sch = optim.lr_scheduler.CosineAnnealingLR(
-        opt, T_max=cfg.epochs, eta_min=cfg.lr * cfg.eta_min_ratio)
-
-    eca_o, coil_s, site1 = phys_slice
-    use_phys = cfg.physics_mode != "off" and cfg.lambda_phys > 0
     best, best_state, patience = float("inf"), None, 0
     for _ in range(cfg.epochs):
         model.train()
-        pred = model(X, adj) if adj is not None else model(X)
-        se = (pred[fit_mask] - y[fit_mask]) ** 2               # (n_fit, 5)
-        if use_unc:
-            l_data = torch.mean(torch.exp(-log_var) * se + log_var)
-        else:
-            l_data = torch.mean(w * se)
         if use_phys:
-            # bridge predictions to CPU, run differentiable physics there
-            # (all training rows: the physics residual needs no labels)
-            pred_raw = pred.to(PHYS_DEVICE) * std_cpu + mean_cpu
-            l_phys = phys(pred_raw, eca_o, coil_s, site1)
-            loss = l_data + cfg.lambda_phys * l_phys.to(dev)
+            out = model(X_all, col_adj)
+            pred, pc = out[:n], out[n:] * col_std + col_mean        # soundings in physical units
+            m = len(col.eca)
+            loss_phys = phys(pc[:m], pc[m:], col.eca, col.site)
         else:
-            loss = l_data
+            pred = model(X, adj)
+            loss_phys = torch.zeros(())
+        loss = torch.mean(w * (pred[fit] - y[fit]) ** 2) + cfg.lambda_phys * loss_phys
         opt.zero_grad()
         loss.backward()
-        nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+        nn.utils.clip_grad_norm_(params, cfg.grad_clip)
         opt.step()
         sch.step()
-        if use_val:
-            model.eval()
-            with torch.no_grad():
-                pv = model(X, adj) if adj is not None else model(X)
-                cur = torch.mean(w * (pv[val_idx] - y[val_idx]) ** 2).item()
-        else:
-            cur = loss.item()
+
+        model.eval()
+        with torch.no_grad():
+            cur = torch.mean(w * (model(X, adj)[val_idx] - y[val_idx]) ** 2).item()
         if cur < best - 1e-7:
-            best, best_state, patience = cur, copy.deepcopy(model.state_dict()), 0
+            best, patience = cur, 0
+            best_state = copy.deepcopy(model.state_dict())
+            phys_state = copy.deepcopy(phys.state_dict()) if use_phys else None
         else:
             patience += 1
             if patience >= cfg.patience:
                 break
     model.load_state_dict(best_state)
+    if use_phys:
+        phys.load_state_dict(phys_state)
     return model
 
 
 def run_cv(ds: Dataset, cfg: Config, use_gnn: bool, folds, feat_cols=None,
-           label: str = "model", refit_scaler: bool = False, verbose: bool = True):
+           label: str = "model", verbose: bool = True, data_dir: str = "data/ugent"):
     """
-    Generic cross-validation over arbitrary `folds` (each an (train_idx,
-    test_idx) pair). Powers both LOO-CV and leave-one-site-out (LOSO).
+    Cross-validation over arbitrary `folds` of (train_idx, test_idx) pairs.
 
-    refit_scaler=True refits the target StandardScaler on each fold's training
-    rows only — required for honest cross-site transfer, where leaking the test
-    site's target mean/variance through global standardisation would flatter R2.
+    Returns {target: {r2, rmse, y_true, y_pred, y_std}} over all tested rows (in
+    row order), plus "pred"/"std": (N, 5) out-of-fold ensemble mean and spread
+    (NaN for rows never tested).
     """
-    from sklearn.preprocessing import StandardScaler
-
-    dev = cfg.device()
-    feat_cols = feat_cols or ds.feat_cols
-    T = _prepare(ds, cfg, feat_cols)
-    phys = _make_phys_loss(cfg)
-    in_dim = len(feat_cols)
-    N = len(ds.df)
+    feat_cols = list(feat_cols or ds.feat_cols)
+    X_all = torch.tensor(ds.df[feat_cols].values, dtype=torch.float32)
+    raw_y = ds.scaler_tgt.inverse_transform(ds.df[TARGET_COLS].values)          # physical units
+    strata = strata_of(ds)
     xy = ds.xy
-    raw_y = ds.scaler_tgt.inverse_transform(ds.df[TARGET_COLS].values)  # physical units
-
-    true = np.zeros((N, 5)); pred_mean = np.zeros((N, 5)); pred_std = np.zeros((N, 5))
-    tested = np.zeros(N, bool)
+    phys = make_physics(cfg)
+    bank = survey_bank(ds, feat_cols, data_dir) if phys is not None else None
+    N = len(raw_y)
+    pred_mean, pred_std = np.full((N, 5), np.nan), np.full((N, 5), np.nan)
 
     if verbose:
-        print(f"\n[{label}] {len(folds)} folds  dim={in_dim}  gnn={use_gnn}  "
-              f"phys={cfg.physics_mode}  mt={cfg.mt_weighting}  "
-              f"lam={cfg.lambda_phys}  M={cfg.n_ensemble}  refit={refit_scaler}")
+        print(f"\n[{label}] {len(folds)} folds  dim={len(feat_cols)}  gnn={use_gnn}  "
+              f"phys={phys is not None}  lam={cfg.lambda_phys}  norm={cfg.target_norm}  "
+              f"M={cfg.n_ensemble}", flush=True)
 
     for fold, (tr, te) in enumerate(folds):
-        tr = np.asarray(tr); te = np.asarray(te)
-        tr_t = torch.as_tensor(tr, device=dev)
-        tr_cpu = torch.as_tensor(tr, device=PHYS_DEVICE)
-        phys_slice = (T.eca_obs[tr_cpu], T.coil_s[tr_cpu], T.site1[tr_cpu])
-
-        if refit_scaler:
-            sc = StandardScaler().fit(raw_y[tr])
-            mean_cpu = torch.tensor(sc.mean_, dtype=torch.float32, device=PHYS_DEVICE)
-            std_cpu = torch.tensor(sc.scale_, dtype=torch.float32, device=PHYS_DEVICE)
-            y_tr = torch.tensor((raw_y[tr] - sc.mean_) / sc.scale_,
-                                dtype=torch.float32, device=dev)
-            inv = sc.inverse_transform
-        else:
-            sc = ds.scaler_tgt; mean_cpu, std_cpu = T.mean, T.std
-            y_tr = T.y[tr_t]; inv = ds.scaler_tgt.inverse_transform
-
-        X_tr = T.X[tr_t]
-        adj_tr = build_knn_adj(xy[tr], cfg.gnn_k, cfg.gnn_max_dist).to(dev) if use_gnn else None
-        if use_gnn:
-            adj_inf = append_test_nodes(xy[tr], xy[te], cfg.gnn_k, cfg.gnn_max_dist).to(dev)
-            X_inf = torch.cat([X_tr, T.X[torch.as_tensor(te, device=dev)]], dim=0)
-        X_te = T.X[torch.as_tensor(te, device=dev)]
+        tr, te = np.asarray(tr), np.asarray(te)
+        mu_tr, sd_tr = _group_stats(raw_y[tr], strata[tr], strata[tr], cfg.target_norm)
+        mu_te, sd_te = _group_stats(raw_y[tr], strata[tr], strata[te], cfg.target_norm)
+        y_tr = torch.tensor((raw_y[tr] - mu_tr) / sd_tr, dtype=torch.float32)
+        X_tr = X_all[tr]
+        adj_tr = build_knn_adj(xy[tr], cfg.gnn_k, cfg.gnn_max_dist) if use_gnn else None
+        adj_te = attach_nodes(adj_tr, xy[tr], xy[te], cfg.gnn_k, cfg.gnn_max_dist) if use_gnn else None
+        X_te = torch.cat([X_tr, X_all[te]]) if use_gnn else X_all[te]
 
         ens = []
-        # cfg.seed offsets the member seeds so independent repetitions of a
-        # run are possible (seed=0 reproduces all earlier runs exactly).
         for seed in range(cfg.seed, cfg.seed + cfg.n_ensemble):
-            model = (PINNGNN(in_dim, cfg.hidden, cfg.dropout, cfg.gnn_hidden)
-                     if use_gnn else PINN(in_dim, cfg.hidden, cfg.dropout)).to(dev)
-            model = _train_one(model, X_tr, y_tr, std_cpu, mean_cpu, phys_slice,
-                               adj_tr, cfg, phys, seed)
-            model.eval()
+            col = col_adj = col_mean = col_std = None
+            if phys is not None:
+                col = _sample_colloc(bank, cfg.n_colloc, seed)
+                cm, cs = _group_stats(raw_y[tr], strata[tr], col.strata, cfg.target_norm)
+                col_mean, col_std = torch.tensor(cm, dtype=torch.float32), torch.tensor(cs, dtype=torch.float32)
+                if use_gnn:
+                    col_adj = attach_nodes(adj_tr, xy[tr], np.vstack([col.xy, col.xy]),
+                                           cfg.gnn_k, cfg.gnn_max_dist)
+            net = (PINNGNN(len(feat_cols), cfg.hidden, cfg.dropout, cfg.gnn_hidden) if use_gnn
+                   else PINN(len(feat_cols), cfg.hidden, cfg.dropout))
+            net = _train_one(net, X_tr, y_tr, adj_tr, col, col_adj, col_mean, col_std, phys, cfg, seed)
+            net.eval()
             with torch.no_grad():
-                out = model(X_inf, adj_inf)[len(tr):] if use_gnn else model(X_te)
-            ens.append(inv(out.cpu().numpy()))
-        ens = np.stack(ens)                              # (M, n_te, 5)
-        pred_mean[te] = ens.mean(0); pred_std[te] = ens.std(0)
-        true[te] = raw_y[te]; tested[te] = True
-
+                out = net(X_te, adj_te)[len(tr):] if use_gnn else net(X_te)
+            ens.append(out.numpy() * sd_te + mu_te)
+        ens = np.stack(ens)
+        pred_mean[te], pred_std[te] = ens.mean(0), ens.std(0)
         if verbose and (fold + 1) % 10 == 0:
-            print(f"  fold {fold+1}/{len(folds)}", flush=True)
+            print(f"  fold {fold + 1}/{len(folds)}", flush=True)
 
-    m = tested
-    results = {}
-    for i, col in enumerate(TARGET_COLS):
-        yt, yp = true[m, i], pred_mean[m, i]
-        results[col] = {
-            "r2": r2_score(yt, yp),
-            "rmse": float(np.sqrt(mean_squared_error(yt, yp))),
-            "y_true": yt, "y_pred": yp, "y_std": pred_std[m, i],
-        }
+    m = ~np.isnan(pred_mean[:, 0])
+    results = {"pred": pred_mean, "std": pred_std}
+    for i, c in enumerate(TARGET_COLS):
+        yt, yp = raw_y[m, i], pred_mean[m, i]
+        results[c] = {"r2": r2_score(yt, yp), "rmse": float(np.sqrt(mean_squared_error(yt, yp))),
+                      "y_true": yt, "y_pred": yp, "y_std": pred_std[m, i]}
     if verbose:
-        for col in TARGET_COLS:
-            print(f"  {col:>6}: R2={results[col]['r2']:+.3f}  RMSE={results[col]['rmse']:.4f}")
+        print("  " + "  ".join(f"{c} {results[c]['r2']:+.3f}" for c in TARGET_COLS), flush=True)
     return results
 
 
-def loso_folds(ds: Dataset):
-    """Leave-one-site-out folds: train on one site, test on the other."""
-    site = ds.df["site"].values
-    sites = list(dict.fromkeys(site))
-    folds = []
-    for s in sites:
-        te = np.where(site == s)[0]
-        tr = np.where(site != s)[0]
-        folds.append((tr, te))
-    return folds, sites
-
-
-def run_loo(ds: Dataset, cfg: Config, use_gnn: bool, feat_cols=None,
-            label: str = "model", verbose: bool = True):
+def run_loo(ds: Dataset, cfg: Config, use_gnn: bool, feat_cols=None, label: str = "model",
+            verbose: bool = True):
     """Leave-one-out CV (thin wrapper over run_cv)."""
     folds = list(LeaveOneOut().split(np.arange(len(ds.df))))
-    return run_cv(ds, cfg, use_gnn, folds, feat_cols=feat_cols,
-                  label=label, refit_scaler=False, verbose=verbose)
+    return run_cv(ds, cfg, use_gnn, folds, feat_cols=feat_cols, label=label, verbose=verbose)
+
+
+def fit_ensemble(ds: Dataset, cfg: Config, use_gnn: bool = True, feat_cols=None,
+                 data_dir: str = "data/ugent"):
+    """Train the deep ensemble on every core (for maps). Returns a dict consumed by predict()."""
+    feat_cols = list(feat_cols or ds.feat_cols)
+    X = torch.tensor(ds.df[feat_cols].values, dtype=torch.float32)
+    raw_y = ds.scaler_tgt.inverse_transform(ds.df[TARGET_COLS].values)
+    strata = strata_of(ds)
+    tr = np.arange(len(raw_y))
+    mu, sd = _group_stats(raw_y, strata, strata, cfg.target_norm)
+    y = torch.tensor((raw_y - mu) / sd, dtype=torch.float32)
+    adj = build_knn_adj(ds.xy, cfg.gnn_k, cfg.gnn_max_dist) if use_gnn else None
+    phys = make_physics(cfg)
+    bank = survey_bank(ds, feat_cols, data_dir) if phys is not None else None
+    members = []
+    for seed in range(cfg.seed, cfg.seed + cfg.n_ensemble):
+        col = col_adj = col_mean = col_std = None
+        if phys is not None:
+            col = _sample_colloc(bank, cfg.n_colloc, seed)
+            cm, cs = _group_stats(raw_y, strata, col.strata, cfg.target_norm)
+            col_mean, col_std = torch.tensor(cm, dtype=torch.float32), torch.tensor(cs, dtype=torch.float32)
+            if use_gnn:
+                col_adj = attach_nodes(adj, ds.xy, np.vstack([col.xy, col.xy]), cfg.gnn_k, cfg.gnn_max_dist)
+        net = (PINNGNN(len(feat_cols), cfg.hidden, cfg.dropout, cfg.gnn_hidden) if use_gnn
+               else PINN(len(feat_cols), cfg.hidden, cfg.dropout))
+        net = _train_one(net, X, y, adj, col, col_adj, col_mean, col_std, phys, cfg, seed).eval()
+        members.append((net, copy.deepcopy(phys.state_dict()) if phys is not None else None))
+        print(f"  member {seed - cfg.seed + 1}/{cfg.n_ensemble}", flush=True)
+    return {"members": members, "X": X, "xy": ds.xy, "adj": adj, "raw_y": raw_y, "strata": strata,
+            "cfg": cfg, "use_gnn": use_gnn}
+
+
+def predict(model: dict, X_new: np.ndarray, xy_new: np.ndarray, strata_new: np.ndarray, batch: int = 8192):
+    """Ensemble predictions (M, n, 5) in physical units at new nodes (soundings or cores)."""
+    cfg = model["cfg"]
+    mu, sd = _group_stats(model["raw_y"], model["strata"], strata_new, cfg.target_norm)
+    out = np.zeros((len(model["members"]), len(X_new), 5), np.float32)
+    n_tr = len(model["X"])
+    for b in range(0, len(X_new), batch):
+        sl = slice(b, b + batch)
+        Xb = torch.tensor(X_new[sl], dtype=torch.float32)
+        if model["use_gnn"]:
+            op = attach_nodes(model["adj"], model["xy"], xy_new[sl], cfg.gnn_k, cfg.gnn_max_dist)
+            Xb = torch.cat([model["X"], Xb])
+        with torch.no_grad():
+            for i, (net, _) in enumerate(model["members"]):
+                z = net(Xb, op)[n_tr:] if model["use_gnn"] else net(Xb)
+                out[i, sl] = z.numpy() * sd[sl] + mu[sl]
+    return out
